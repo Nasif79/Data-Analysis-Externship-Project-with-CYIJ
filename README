@@ -1,0 +1,93 @@
+from google.colab import drive
+drive.mount('/content/drive')
+
+import pandas as pd
+
+# TODO: Update this path to where you've put the CIYJ data
+data_path = '2026-03-05-16-03-00-Youth Climate_YouthClimate_CodeBook.xlsx'
+
+youth = pd.read_excel(data_path, sheet_name='Youth Climate')
+print(f"Loaded {len(youth):,} rows from Youth Climate Survey")
+print(f"Columns: {len(youth.columns)}")
+
+import numpy as np
+
+# Pick the columns we need
+df = youth[[
+    'FearedForSafteyInLastSixMonths',
+    'StaffShowRespect',
+    'TalkedWithParentPhone',
+    'FacilityRegion',
+]].copy()
+
+print(f"Starting rows: {len(df):,}")
+
+# Encode binary outcome: 1 = Yes, 0 = No, missing = NaN
+df['fear'] = df['FearedForSafteyInLastSixMonths'].map(
+    lambda x: 1 if x == 'Yes' else (0 if x == 'No' else np.nan)
+)
+
+# Encode ordinal predictor (staff respect): 1 = No, 2 = Sometimes, 3 = Yes
+respect_map = {'No': 1, 'Sometimes': 2, 'Yes': 3}
+df['respect_score'] = df['StaffShowRespect'].map(respect_map)
+
+# Encode binary predictor (phone contact): 1 = Yes, 0 = No, missing = NaN
+df['phone_contact'] = df['TalkedWithParentPhone'].map(
+    lambda x: 1 if x == 'Yes' else (0 if x == 'No' else np.nan)
+)
+
+# One-hot encode categorical predictor (region) — drop one to avoid perfect multicollinearity
+region_dummies = pd.get_dummies(df['FacilityRegion'], prefix='region', drop_first=True)
+df = pd.concat([df, region_dummies], axis=1)
+
+# Drop rows with any missing values in the model variables
+model_vars = ['fear', 'respect_score', 'phone_contact'] + list(region_dummies.columns)
+df = df.dropna(subset=model_vars)
+
+print(f"Working with {len(df):,} rows after dropping missing values")
+print(f"\nOutcome distribution:")
+print(df['fear'].value_counts())
+print(f"\nFear rate: {df['fear'].mean():.1%}")
+
+import statsmodels.api as sm
+
+# Set up X (predictors) and y (outcome)
+predictor_cols = ['respect_score', 'phone_contact'] + list(region_dummies.columns)
+X = df[predictor_cols].astype(float)
+X = sm.add_constant(X)  # adds an intercept term
+y = df['fear'].astype(int)
+
+# Fit the model
+model = sm.Logit(y, X)
+results = model.fit(disp=False)  # disp=False suppresses iteration output
+
+# Show the model summary
+print(results.summary())
+
+# Compute odds ratios and 95% confidence intervals
+or_table = pd.DataFrame({
+    'OR':       np.exp(results.params),
+    'OR_low':   np.exp(results.conf_int()[0]),
+    'OR_high':  np.exp(results.conf_int()[1]),
+    'p_value':  results.pvalues,
+})
+
+# Pretty print
+print("Odds Ratios:")
+print(or_table.round(3))
+
+# Save model summary as text
+with open('safety_fear_model_summary.txt', 'w') as f:
+    f.write(str(results.summary()))
+
+# Save odds ratio table as CSV
+or_table.to_csv('safety_fear_odds_ratios.csv')
+
+print("Files saved:")
+print("  safety_fear_model_summary.txt")
+print("  safety_fear_odds_ratios.csv")
+
+# Download them to your computer
+from google.colab import files
+files.download('safety_fear_model_summary.txt')
+files.download('safety_fear_odds_ratios.csv')
